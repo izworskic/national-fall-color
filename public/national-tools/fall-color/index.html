@@ -371,7 +371,7 @@ body[data-editorial-tool-ui] :focus-visible{outline:3px solid var(--editorial-gr
 <section class="section"><div class="wrap">
 <div class="tool-nav"><a href="/national-tools/">All U.S. tools</a><a href="/national-tools/aurora/">Aurora</a><a href="/national-tools/rivers/">Rivers</a></div>
 <p><span class="beta">2026 calibration beta</span></p>
-<form id="loc" class="locator"><input aria-label="Contiguous U.S. city or ZIP" placeholder="City or ZIP" required><button class="btn" type="submit">Check fall timing</button><button type="button" class="secondary-btn geo-btn" data-use-location>Use my location</button></form><p class="near-me-note">Works anywhere in the United States: tap <strong>Use my location</strong> for conditions near me, or type any U.S. city or ZIP code.</p>
+<form id="loc" class="locator"><input aria-label="Contiguous U.S. city or ZIP" placeholder="City or ZIP" required><button class="btn" type="submit">Check fall timing</button><button type="button" class="secondary-btn geo-btn" data-use-location>Use my location</button></form><p class="near-me-note">Covers the contiguous United States: tap <strong>Use my location</strong> for conditions near me, or type any U.S. city or ZIP code.</p>
 <p class="location-privacy">Optional. Your browser shares a location rounded to about 0.001° only after you tap. It is used to load nearby conditions and is not included in analytics.</p><div class="status" aria-live="polite"></div>
 
 <div id="result" class="result" hidden>
@@ -396,10 +396,10 @@ body[data-editorial-tool-ui] :focus-visible{outline:3px solid var(--editorial-gr
   </div>
   <div class="decision-panel">
     <h2>Current weather context</h2>
-    <p class="small">These NWS temperatures do not alter the historical satellite timing score. They are shown separately because current weather can affect what you actually find on the ground.</p>
+    <p id="weather-evidence" class="small" role="status"></p><p class="small">These NWS temperatures do not alter the historical satellite timing score. They are shown separately because current weather can affect what you actually find on the ground.</p>
     <div class="metrics">
-      <div class="metric"><b id="low">—</b><span>7-day forecast low</span></div>
-      <div class="metric"><b id="high">—</b><span>7-day forecast high</span></div>
+      <div class="metric"><b id="low">—</b><span>available forecast low</span></div>
+      <div class="metric"><b id="high">—</b><span>available forecast high</span></div>
       <div class="metric"><b id="freeze">—</b><span>forecast hours at or below 32°F</span></div>
     </div>
   </div>
@@ -418,7 +418,9 @@ body[data-editorial-tool-ui] :focus-visible{outline:3px solid var(--editorial-gr
 document.addEventListener("DOMContentLoaded",function(){
  const N=window.NationalTools,form=document.getElementById("loc");
  function md(value){return value?new Date(value+"T12:00:00Z").toLocaleDateString([],{month:"short",day:"numeric"}):"Unavailable"}
- let observationController=null;
+ let observationController=null,runGeneration=0;
+ const matchesLocation=(x,loc)=>Number.isFinite(x?.location?.latitude)&&Number.isFinite(x?.location?.longitude)&&Math.abs(x.location.latitude-loc.latitude)<0.001&&Math.abs(x.location.longitude-loc.longitude)<0.001;
+ const recent=(value,hours)=>{const t=Date.parse(value||'');return Number.isFinite(t)&&t<=Date.now()+60000&&Date.now()-t<=hours*3600000;};
  async function loadObservations(loc){
   if(observationController)observationController.abort();
   const controller=new AbortController();
@@ -435,14 +437,15 @@ document.addEventListener("DOMContentLoaded",function(){
     const r=await fetch("/api/national-fall-observations?lat="+loc.latitude+"&lon="+loc.longitude+"&tz="+encodeURIComponent(loc.timeZone||""),{signal:controller.signal});
     const x=typeof N.readJsonResponse==="function"?await N.readJsonResponse(r,"Current leaf observations unavailable"):await r.json();
     if(controller!==observationController)return;
-    const o=x.colored_leaves||{};
+    if(!r.ok||!matchesLocation(x,loc)||!recent(x.retrieved_at,2)||!x.colored_leaves)throw Error("Wrong or stale observation response");
+    const o=x.colored_leaves;
     document.getElementById("obs-answer").textContent=o.label||"Current observation context unavailable";
     document.getElementById("obs-detail").textContent=o.detail||"";
     document.getElementById("obs-yes").textContent=o.yes_records==null?"—":o.yes_records;
     document.getElementById("obs-sites").textContent=o.sites_reporting==null?"—":o.sites_reporting;
     document.getElementById("obs-latest").textContent=o.latest_observation_date?md(o.latest_observation_date):"None in window";
     const latest=o.latest_yes;
-    document.getElementById("obs-latest-yes").textContent=latest?("Most recent yes: "+md(latest.date)+(latest.common_name?" · "+latest.common_name:"")+(latest.intensity?" · reported canopy color "+latest.intensity:"")+(latest.distance_miles==null?"":" · "+latest.distance_miles+" mi away")):"No recent yes record in this query.";
+    document.getElementById("obs-latest-yes").textContent=latest?("Most recent yes: "+md(latest.date)+(latest.common_name?" · "+latest.common_name:"")+(latest.intensity?" · reported individual-plant canopy color "+latest.intensity:"")+(latest.distance_miles==null?"":" · "+latest.distance_miles+" mi away")):"No recent yes record in this query.";
     document.getElementById("obs-warning").textContent=x.disclaimer||"Individual monitored plants are not a landscape-wide peak-color measurement.";
   }catch(err){
     if(err&&err.name==="AbortError")return;
@@ -453,8 +456,11 @@ document.addEventListener("DOMContentLoaded",function(){
   }
  }
  async function run(loc){
+  const generation=++runGeneration;
   if(observationController){observationController.abort();observationController=null;}
-  const r=await fetch("/api/national-fall-color?lat="+loc.latitude+"&lon="+loc.longitude),x=await r.json();if(!r.ok)throw new Error(x.error||"Fall timing data unavailable");
+  document.getElementById('result').hidden=true;document.getElementById('observations').hidden=true;document.getElementById('mi').hidden=true;
+  const r=await fetch("/api/national-fall-color?lat="+loc.latitude+"&lon="+loc.longitude),x=await r.json();if(generation!==runGeneration)return;if(!r.ok)throw new Error(x.error||"Fall timing data unavailable");
+  if(!matchesLocation(x,loc)||!recent(x.retrieved_at,1))throw Error("Historical timing response unavailable for the selected location");
   document.getElementById("result").hidden=false;
   document.getElementById("answer").textContent=x.timing_context.stage+" near "+N.label(loc);
   document.getElementById("trip-read").textContent=x.timing_context.trip_read;
@@ -463,7 +469,8 @@ document.addEventListener("DOMContentLoaded",function(){
   document.getElementById("window").textContent=w?md(w.start_date)+"–"+md(w.end_date):"Variability unavailable";
   document.getElementById("typical").textContent=md(x.typical_mid_greendown.date_current_year);
   document.getElementById("spread").textContent=x.typical_mid_greendown.mad_days==null?"Unknown":"±"+Math.round(x.typical_mid_greendown.mad_days)+" days";
-  const weather=x.current_weather_context;
+  const weather=recent(x.current_weather_context?.updated_at,6)?x.current_weather_context:null;
+  document.getElementById('weather-evidence').textContent=weather?('Forecast issued '+new Date(weather.updated_at).toISOString().slice(0,16).replace('T',' ')+' UTC; '+weather.coverage_hours+' distinct valid hourly periods, up to seven days. Weather is not a foliage observation.'):'Fresh forecast unavailable; historical timing remains separate.';
   document.getElementById("low").textContent=weather?.min_7d_f==null?"Unavailable":weather.min_7d_f+"°F";
   document.getElementById("high").textContent=weather?.max_7d_f==null?"Unavailable":weather.max_7d_f+"°F";
   document.getElementById("freeze").textContent=weather?.freeze_hours==null?"Unavailable":weather.freeze_hours;
@@ -478,7 +485,7 @@ document.addEventListener("DOMContentLoaded",function(){
 <h2>Fall color questions this tool answers</h2>
 <div class="grid">
 <div class="source-box"><h3>When is peak fall color near me?</h3><p>Enter a city or ZIP code, or tap <strong>Use my location</strong>, and the tool reports the window when that landscape has historically entered its main autumn transition, together with how much that timing has varied. It is a timing layer for planning a trip weeks out, not a claim about the trees this week.</p></div>
-<div class="source-box"><h3>Does this show today's color?</h3><p>No. There is no live leaf camera or current-season color survey behind it. The satellite record ends in 2017 and describes typical timing. For what the woods look like today, check USDA Forest Service fall color reports and local observations.</p></div>
+<div class="source-box"><h3>Does this show today's color?</h3><p>No. The historical timing layer is not a live leaf camera or a current-season landscape survey. Nearby individual-plant observations are shown separately when available. The satellite record ends in 2017 and describes typical timing. For what the woods look like today, check USDA Forest Service fall color reports and local observations.</p></div>
 <div class="source-box"><h3>Why a window instead of a peak percentage?</h3><p>Because a single "62 percent color" number is precision the underlying data cannot support. The median absolute deviation shown alongside the window is the honest version of the same information: it tells you how far this landscape has historically swung from its own median.</p></div>
 <div class="source-box"><h3>How much can weather move it?</h3><p>A warm, wet autumn can delay the transition and mute it; drought or an early hard freeze can pull it forward or cut it short. Current weather is shown separately on this page for exactly that reason, and it is never used to silently shift the historical date.</p></div>
 <div class="source-box"><h3>Does it cover Alaska, Hawaii, or Puerto Rico?</h3><p>Not yet. The USA-NPN greendown layer this beta uses covers the contiguous United States, so a location outside it returns a clear coverage message rather than an invented answer.</p></div>
