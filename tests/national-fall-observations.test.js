@@ -16,7 +16,7 @@ test("fall observations exclude status conflicts and points outside 75 miles",()
     {Observation_Date:"2026-08-30",Latitude:43.8,Longitude:-84.1,Phenophase_Status:1,Site_ID:2,Observed_Status_Conflict_Flag:1},
     {Observation_Date:"2026-08-30",Latitude:46.0,Longitude:-84.1,Phenophase_Status:1,Site_ID:3}
   ];
-  const summary=obs.summarize(rows,origin);
+  const summary=obs.summarize(rows,origin,{start:'2026-08-11',end:'2026-08-31'});
   assert.equal(summary.records,1);
   assert.equal(summary.yes_records,1);
   assert.equal(summary.yes_sites,1);
@@ -29,7 +29,7 @@ test("fall observations discard missing status instead of turning it into a no r
   const summary=obs.summarize([
     {observation_date:"2026-08-31",latitude:43.6,longitude:-83.9,phenophase_status:null,site_id:1},
     {observation_date:"2026-08-31",latitude:43.61,longitude:-83.91,phenophase_status:"",site_id:2}
-  ],origin);
+  ],origin,{start:'2026-08-11',end:'2026-08-31'});
   assert.equal(summary.records,0);
   assert.equal(summary.no_records,0);
 });
@@ -47,12 +47,12 @@ test("fall observations report no-color evidence separately from no data",()=>{
   const origin={latitude:43.6,longitude:-83.9};
   const noSummary=obs.summarize([
     {observation_date:"2026-08-29",latitude:43.6,longitude:-83.9,phenophase_status:0,site_id:10}
-  ],origin);
+  ],origin,{start:'2026-08-11',end:'2026-08-31'});
   assert.match(noSummary.label,/no-color records/i);
   assert.equal(noSummary.no_records,1);
   assert.equal(noSummary.yes_records,0);
 
-  const empty=obs.summarize([],origin);
+  const empty=obs.summarize([],origin,{start:'2026-08-11',end:'2026-08-31'});
   assert.match(empty.label,/No nearby recent colored-leaf observations/i);
   assert.equal(empty.records,0);
 });
@@ -63,7 +63,7 @@ test("fall observation status never becomes a landscape peak percentage",()=>{
     {observation_date:"2026-08-31",latitude:43.6,longitude:-83.9,phenophase_status:1,site_id:1,intensity_value:"75-94%"},
     {observation_date:"2026-08-31",latitude:43.61,longitude:-83.91,phenophase_status:1,site_id:2,intensity_value:"95% or more"},
     {observation_date:"2026-08-30",latitude:43.62,longitude:-83.92,phenophase_status:1,site_id:2,intensity_value:"50-74%"}
-  ],origin);
+  ],origin,{start:'2026-08-11',end:'2026-08-31'});
   assert.equal(summary.coverage,"some current local coverage");
   assert.equal(summary.yes_records,3);
   assert.ok(!Object.hasOwn(summary,"peak_percent"));
@@ -84,4 +84,10 @@ test("fall tool loads observation enrichment without blocking the core answer",(
   const inline=html.match(/<script>\s*(document\.addEventListener[\s\S]*?)<\/script>/);
   assert.ok(inline,"fall-color inline script not found");
   assert.doesNotThrow(()=>new Function(inline[1]));
+});
+
+test('observations outside requested window, impossible dates, wrong phenophase and fractional status are not evidence',()=>{
+ const origin={latitude:43.6,longitude:-83.9},base={latitude:43.6,longitude:-83.9,phenophase_status:1,observation_date:'2026-09-10',phenophase_id:498};
+ const rows=[base,{...base,observation_date:'2026-08-01'},{...base,observation_date:'2026-09-30'},{...base,observation_date:'2026-09-31'},{...base,phenophase_id:5},{...base,phenophase_status:0.5}];
+ assert.equal(obs.summarize(rows,origin,{start:'2026-09-01',end:'2026-09-21'}).records,1);
 });

@@ -34,14 +34,17 @@ async function sample(layer, lat, lon) {
   u.searchParams.set("feature_count", "1");
   const data = await json(u);
   const props = data?.features?.[0]?.properties || {};
-  const values = Object.values(props).map(Number).filter(Number.isFinite);
-  return values.length ? values[0] : null;
+  return rasterValue(props);
+}
+function rasterValue(props){
+  const values=Object.values(props||{}).filter(v=>typeof v==="number"||(typeof v==="string"&&v.trim()!=="")).map(Number).filter(Number.isFinite);
+  return values.length===1?values[0]:null;
 }
 function doyDate(doy, year = new Date().getFullYear()) {
   const value = finite(doy, 1, 366);
   if (value == null) return null;
   const d = new Date(Date.UTC(year, 0, 1));
-  d.setUTCDate(d.getUTCDate() + Math.round(value) - 1);
+  d.setUTCDate(d.getUTCDate() + Math.min(Math.round(value), (Date.UTC(year+1,0,1)-Date.UTC(year,0,1))/86400000) - 1);
   return d.toISOString().slice(0, 10);
 }
 function doyFromKey(key) {
@@ -52,7 +55,7 @@ function doyFromKey(key) {
 }
 function historicalWindow(median, mad, year) {
   const center = finite(median, 1, 366);
-  const spread = finite(mad, 0, 60);
+  const spread = mad==null||String(mad).trim()===''?null:finite(mad,0,60);
   if (center == null || spread == null) return null;
   const start = Math.max(1, Math.round(center - spread));
   const end = Math.min(366, Math.round(center + spread));
@@ -66,7 +69,7 @@ function historicalWindow(median, mad, year) {
 }
 function timing(nowDoy, median, mad) {
   const center = finite(median, 1, 366);
-  const spread = finite(mad, 0, 60);
+  const spread = mad==null||String(mad).trim()===''?null:finite(mad,0,60);
   if (center == null) {
     return {
       stage: "Historical timing unavailable",
@@ -76,8 +79,9 @@ function timing(nowDoy, median, mad) {
     };
   }
   const diff = Math.round(nowDoy - center);
-  const early = spread == null ? center - 14 : center - spread;
-  const late = spread == null ? center + 14 : center + spread;
+  if(spread==null)return {stage:"Historical midpoint available; variability unavailable",trip_read:"No timing-window recommendation without historical variability. Check dated local reports.",confidence:"low",days_from_typical:diff,median_absolute_deviation_days:null};
+  const early = center - spread;
+  const late = center + spread;
   let stage;
   let tripRead;
   if (nowDoy < early - 14) {
@@ -105,20 +109,31 @@ function timing(nowDoy, median, mad) {
     median_absolute_deviation_days: spread,
   };
 }
+function hourlyEvidence(properties,now=Date.now()){
+ const stamp=Date.parse(properties?.updateTime||properties?.generatedAt||"");
+ if(!Number.isFinite(stamp)||stamp>now||now-stamp>6*3600000)throw Error("NWS forecast issuance unavailable or stale");
+ const byHour=new Map(),conflicts=new Set();
+ for(const p of Array.isArray(properties?.periods)?properties.periods:[]){
+   const t=Date.parse(p?.startTime||"");if(!Number.isFinite(t)||t<now-3600000||t>=now+7*86400000||!["F","C"].includes(p.temperatureUnit)||p.temperature==null||String(p.temperature).trim()==="")continue;
+   const raw=Number(p.temperature),v=p.temperatureUnit==="C"?raw*9/5+32:raw;if(!Number.isFinite(v)||v< -100||v>150)continue;
+   const k=Math.floor(t/3600000);if(byHour.has(k)&&byHour.get(k).temp_f!==v)conflicts.add(k);else if(!byHour.has(k))byHour.set(k,{time:p.startTime,temp_f:v});
+ }
+ const periods=[...byHour].filter(([k])=>!conflicts.has(k)).map(([,v])=>v).sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
+ if(!periods.length)throw Error("No usable NWS hourly periods");
+ return {updated_at:new Date(stamp).toISOString(),periods};
+}
 async function weatherContext(lat, lon) {
   const points = await json(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`);
   const url = points?.properties?.forecastHourly;
-  if (!url) throw new Error("NWS point has no hourly forecast");
+  if(typeof url!=="string"||!/^https:\/\/api\.weather\.gov\/gridpoints\/[A-Za-z]{3}\/\d+,\d+\/forecast\/hourly(?:\?.*)?$/.test(url))throw Error("Invalid NWS hourly forecast mapping");
   const hourly = await json(url);
-  const periods = (hourly?.properties?.periods || []).slice(0, 168).map((p) => ({
-    time: p.startTime,
-    temp_f: (() => { const value = finite(p.temperature); return value == null ? null : p.temperatureUnit === "C" ? value * 9 / 5 + 32 : value; })(),
-    short_forecast: p.shortForecast || null,
-  })).filter((p) => p.temp_f != null && Date.parse(p.time || ""));
+  const evidence=hourlyEvidence(hourly.properties);
+  const periods=evidence.periods;
   const low = periods.reduce((best, p) => !best || p.temp_f < best.temp_f ? p : best, null);
   const high = periods.reduce((best, p) => !best || p.temp_f > best.temp_f ? p : best, null);
   return {
-    updated_at: hourly?.properties?.updateTime || null,
+    updated_at:evidence.updated_at,
+    coverage_hours:periods.length,
     timeZone: points?.properties?.timeZone || "UTC",
     min_7d_f: low == null ? null : Math.round(low.temp_f),
     min_7d_at: low?.time || null,
@@ -131,15 +146,15 @@ async function weatherContext(lat, lon) {
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  res.setHeader("Cache-Control", "public, s-maxage=21600, stale-while-revalidate=86400");
+  res.setHeader("Cache-Control", "public, s-maxage=900, must-revalidate");
 
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.setHeader("Allow", "GET, HEAD");
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const lat = finite(req.query?.lat, 24, 50);
-  const lon = finite(req.query?.lon, -125, -66);
+  const lat = req.query?.lat==null||String(req.query.lat).trim()===''?null:finite(req.query.lat,24,50);
+  const lon = req.query?.lon==null||String(req.query.lon).trim()===''?null:finite(req.query.lon,-125,-66);
   if (lat == null || lon == null) {
     return res.status(400).json({ error: "This beta currently covers the contiguous United States" });
   }
@@ -151,7 +166,7 @@ module.exports = async function handler(req, res) {
   ]);
 
   const median = med.status === "fulfilled" ? finite(med.value, 1, 366) : null;
-  const spread = mad.status === "fulfilled" ? finite(mad.value, 0, 60) : null;
+  const spread = mad.status === "fulfilled"&&mad.value!=null ? finite(mad.value, 0, 60) : null;
   if (median == null) return res.status(502).json({ error: "Historical satellite timing is unavailable for this location" });
 
   const weather = weatherResult.status === "fulfilled" ? weatherResult.value : null;
@@ -179,7 +194,7 @@ module.exports = async function handler(req, res) {
       current_weather: "NWS seven-day temperatures are displayed as separate context and do not mathematically shift the historical satellite date.",
       interpretation: "Mid green-down is a landscape greenness transition metric, not a direct measurement of leaf-color percentage or exact peak color.",
     },
-    disclaimer: "This is historical satellite timing plus current weather context, not an observed 2026 leaf-color reading or a precise peak-color forecast. Species, drought, storms, elevation and local conditions can shift actual color.",
+    disclaimer: "This is historical satellite timing plus current weather context, not an observed current-year leaf-color reading or a precise peak-color forecast. Species, drought, storms, elevation and local conditions can shift actual color.",
     sources: [
       sourceMeta({
         name: "USA National Phenology Network — Mid Green-down Median and MAD",
@@ -205,4 +220,4 @@ module.exports = async function handler(req, res) {
   });
 };
 
-module.exports._test = { doyDate, doyFromKey, historicalWindow, timing };
+module.exports._test = { doyDate, doyFromKey, historicalWindow, timing, rasterValue, hourlyEvidence };

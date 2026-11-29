@@ -76,13 +76,16 @@ function conflictFlag(row) {
   return value === true || value === 1 || value === "1" || String(value).toLowerCase() === "true";
 }
 function record(row, origin) {
-  const latitude = finite(field(row, "latitude", "Latitude"), -90, 90);
-  const longitude = finite(field(row, "longitude", "Longitude"), -180, 180);
+  const rawLat=field(row,'latitude','Latitude'),rawLon=field(row,'longitude','Longitude');
+  const latitude=rawLat==null||String(rawLat).trim()===''?null:finite(rawLat,-90,90);
+  const longitude=rawLon==null||String(rawLon).trim()===''?null:finite(rawLon,-180,180);
   const rawStatus = field(row, "phenophase_status", "Phenophase_Status");
   if (rawStatus == null || String(rawStatus).trim() === "") return null;
   const status = finite(rawStatus, -1, 1);
   const date = String(field(row, "observation_date", "Observation_Date") || "").slice(0, 10);
-  if (latitude == null || longitude == null || status == null || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const at=Date.parse(date+'T00:00:00Z');
+  if(latitude==null||longitude==null||![-1,0,1].includes(status)||!Number.isFinite(at)||new Date(at).toISOString().slice(0,10)!==date)return null;
+  const phenophase=field(row,'phenophase_id','Phenophase_ID');if(phenophase!=null&&Number(phenophase)!==PHENOPHASE_ID)return null;
   const distance = haversineMiles(origin.latitude, origin.longitude, latitude, longitude);
   if (distance == null || distance > RADIUS_MILES) return null;
   return {
@@ -95,11 +98,11 @@ function record(row, origin) {
     conflict: conflictFlag(row),
   };
 }
-function summarize(rows, origin) {
+function summarize(rows, origin, window=dateWindow(new Date(),origin.timeZone||'UTC')) {
   const parsed = (Array.isArray(rows) ? rows : [])
     .map((row) => record(row, origin))
     .filter(Boolean)
-    .filter((row) => !row.conflict)
+    .filter((row) => !row.conflict&&row.date>=window.start&&row.date<=window.end)
     .sort((a, b) => b.date.localeCompare(a.date));
 
   const yes = parsed.filter((row) => row.status === 1);
@@ -183,7 +186,7 @@ async function fetchRows(lat, lon, timeZone, now = new Date()) {
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  res.setHeader("Cache-Control", "public, s-maxage=21600, stale-while-revalidate=43200");
+  res.setHeader("Cache-Control", "public, s-maxage=3600, must-revalidate");
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.setHeader("Allow", "GET, HEAD");
     return res.status(405).json({ error: "Method not allowed" });
@@ -196,9 +199,12 @@ module.exports = async function handler(req, res) {
 
   try {
     const rows = await fetchRows(lat, lon, timeZone);
-    const summary = summarize(rows, { latitude: lat, longitude: lon });
+    const now=new Date();
+    const window=dateWindow(now,timeZone);
+    const summary=summarize(rows,{latitude:lat,longitude:lon,timeZone},window);
     return res.status(200).json({
-      retrieved_at: new Date().toISOString(),
+      retrieved_at: now.toISOString(),
+      observation_window:window,
       mode: "current-ground-observations",
       location: { latitude: lat, longitude: lon, timeZone },
       colored_leaves: summary,
