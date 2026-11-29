@@ -55,7 +55,7 @@ function doyFromKey(key) {
 }
 function historicalWindow(median, mad, year) {
   const center = finite(median, 1, 366);
-  const spread = finite(mad, 0, 60);
+  const spread = mad==null||String(mad).trim()===''?null:finite(mad,0,60);
   if (center == null || spread == null) return null;
   const start = Math.max(1, Math.round(center - spread));
   const end = Math.min(366, Math.round(center + spread));
@@ -69,7 +69,7 @@ function historicalWindow(median, mad, year) {
 }
 function timing(nowDoy, median, mad) {
   const center = finite(median, 1, 366);
-  const spread = finite(mad, 0, 60);
+  const spread = mad==null||String(mad).trim()===''?null:finite(mad,0,60);
   if (center == null) {
     return {
       stage: "Historical timing unavailable",
@@ -166,7 +166,7 @@ module.exports = async function handler(req, res) {
   ]);
 
   const median = med.status === "fulfilled" ? finite(med.value, 1, 366) : null;
-  const spread = mad.status === "fulfilled" ? finite(mad.value, 0, 60) : null;
+  const spread = mad.status === "fulfilled"&&mad.value!=null ? finite(mad.value, 0, 60) : null;
   if (median == null) return res.status(502).json({ error: "Historical satellite timing is unavailable for this location" });
 
   const weather = weatherResult.status === "fulfilled" ? weatherResult.value : null;
