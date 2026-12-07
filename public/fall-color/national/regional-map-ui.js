@@ -126,9 +126,16 @@ try{
     maxZoom:15,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
   });
   const imageDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10);
-  const satellite=L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/"+imageDate+"/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",{
-    maxNativeZoom:9,maxZoom:15,attribution:"NASA GIBS / VIIRS"
-  });
+  const satelliteSources=new Map();
+  function satelliteLayer(platform,backup){
+    const layer=L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_"+platform.replace("-","")+"_CorrectedReflectance_TrueColor/default/"+imageDate+"/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",{
+      maxNativeZoom:9,maxZoom:15,attribution:"NASA GIBS / VIIRS "+platform});
+    const detail="NASA "+platform+" true-color imagery, requested "+imageDate+" UTC. Clouds and gaps may obscure the landscape; not a leaf-color measurement.";
+    satelliteSources.set(layer,detail);
+    layer.on("tileerror",()=>{if(map.hasLayer(layer)&&sourceLabel)sourceLabel.textContent=detail+" Tiles unavailable. Try NASA "+backup+" or streets.";});
+    return layer;
+  }
+  const satellite21=satelliteLayer("NOAA-21","NOAA-20"),satellite20=satelliteLayer("NOAA-20","NOAA-21");
   const washes=L.layerGroup().addTo(map);
   const pins=L.layerGroup().addTo(map);
   const spotsLayer=L.layerGroup().addTo(map);
@@ -137,15 +144,15 @@ try{
     if(activeBase!==layer){
       if(map.hasLayer(carto))map.removeLayer(carto);
       if(map.hasLayer(osm))map.removeLayer(osm);
-      if(map.hasLayer(satellite))map.removeLayer(satellite);
+      for(const s of satelliteSources.keys())if(map.hasLayer(s))map.removeLayer(s);
       layer.addTo(map);activeBase=layer;
     }
     if(switchButton){
-      switchButton.disabled=layer===satellite;
+      switchButton.disabled=satelliteSources.has(layer);
       switchButton.textContent=layer===osm?"Use CARTO streets instead":"Use OpenStreetMap instead";
     }
     if(sourceLabel)sourceLabel.textContent=message||(
-      layer===carto?"CARTO Voyager streets":layer===osm?"OpenStreetMap streets":"NASA satellite");
+      satelliteSources.get(layer)||(layer===osm?"OpenStreetMap streets":"CARTO Voyager streets"));
   }
   carto.on("tileload",()=>{cartoCount++;});
   carto.on("tileerror",()=>{
@@ -156,7 +163,7 @@ try{
   });
   osm.on("tileerror",()=>{if(map.hasLayer(osm)&&note)note.textContent="Map tiles unavailable; use the drive list below.";});
   carto.addTo(map);
-  L.control.layers({"CARTO streets":carto,"OpenStreetMap":osm,"NASA satellite":satellite},
+  L.control.layers({"CARTO streets":carto,"OpenStreetMap":osm,"NASA NOAA-21":satellite21,"NASA NOAA-20":satellite20},
     {"Seasonal color wash":washes,"Scenic drives":pins,"Viewing locations":spotsLayer},{collapsed:true}).addTo(map);
   if(switchButton)switchButton.addEventListener("click",()=>{
     choose(activeBase===osm?carto:osm);
@@ -167,11 +174,11 @@ try{
     // a user's manual switch.
     activeBase=e.layer;
     if(switchButton){
-      switchButton.disabled=activeBase===satellite;
+      switchButton.disabled=satelliteSources.has(activeBase);
       switchButton.textContent=activeBase===osm?"Use CARTO streets instead":"Use OpenStreetMap instead";
     }
     if(sourceLabel)sourceLabel.textContent=
-      activeBase===osm?"OpenStreetMap streets":activeBase===satellite?"NASA satellite":"CARTO Voyager streets";
+      satelliteSources.get(activeBase)||(activeBase===osm?"OpenStreetMap streets":"CARTO Voyager streets");
   });
   window.setTimeout(()=>{
     if(map&&map.hasLayer(carto)&&cartoCount===0)

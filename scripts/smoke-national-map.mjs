@@ -94,6 +94,38 @@ try{
   const driveCta=liveMap.locator('.regional-map-popup .regional-map-cta[href="#drive-1"]').first();
   await driveCta.waitFor({timeout:5000});
   assert.equal(await driveCta.getAttribute("href"),"#drive-1");
+  // Dated imagery layer interaction: simulate one provider failure, then verify the other loads real NASA image bytes.
+  for(const [route,mapId,statusId,switchId] of [
+    ["/fall-color/national/","national-map","national-basemap-status","national-switch-basemap"],
+    ["/fall-color/colorado-aspens/","regional-map","regional-basemap-status","regional-switch-basemap"]
+  ]){
+    const p=await online.newPage(),errors=[];
+    p.on("pageerror",e=>errors.push(e.message));
+    await p.route("**/VIIRS_NOAA20_CorrectedReflectance_TrueColor/**",r=>r.abort());
+    await p.goto(base+route,{waitUntil:"domcontentloaded"});
+    const control=p.locator("#"+mapId+" .leaflet-control-layers");
+    await control.waitFor({state:"visible"});
+    async function choose(label){
+      const option=control.getByText(label,{exact:true});
+      if(!await option.isVisible())await control.locator(".leaflet-control-layers-toggle").tap();
+      await option.tap();
+    }
+    const status=p.locator("#"+statusId);
+    await choose("NASA NOAA-20");
+    await p.waitForFunction(id=>document.getElementById(id)?.textContent.includes("Tiles unavailable"),statusId);
+    assert.match(await status.innerText(),/NOAA-20.*NOAA-21/);
+    assert.equal(await p.locator("#"+switchId).isDisabled(),true);
+    await choose("NASA NOAA-21");
+    await p.waitForSelector('img.leaflet-tile-loaded[src*="VIIRS_NOAA21_CorrectedReflectance_TrueColor"]',{timeout:20000});
+    assert.match(await status.innerText(),/NOAA-21.*requested.*UTC/);
+    assert.match(await status.innerText(),/not a leaf-color measurement/);
+    await choose("CARTO streets");
+    assert.equal(await p.locator("#"+switchId).isDisabled(),false);
+    assert.match(await status.innerText(),/CARTO/);
+    assert.deepEqual(errors,[]);
+    await p.close();
+  }
+  console.log("NOAA imagery continuity: overview and regional mobile selection, outage, recovery and date disclosure passed");
   await online.close();
 
   // Simulate a real outage of both tile providers: region interaction must remain usable.

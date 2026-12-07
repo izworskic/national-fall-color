@@ -155,10 +155,18 @@
       else useBasemap(streets,"Showing CARTO Voyager street tiles.");
     });
     const imageryDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10);
-    const imagery=L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/"+imageryDate+"/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",{
-      attribution:"NASA GIBS / VIIRS",maxNativeZoom:9,maxZoom:12});
+    const imagerySources=new Map();
+    function satelliteLayer(platform,backup){
+      const layer=L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_"+platform.replace("-","")+"_CorrectedReflectance_TrueColor/default/"+imageryDate+"/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",{
+        attribution:"NASA GIBS / VIIRS "+platform,maxNativeZoom:9,maxZoom:12});
+      const detail="NASA "+platform+" true-color imagery, requested "+imageryDate+" UTC. Clouds and gaps may obscure the landscape; not a leaf-color measurement.";
+      imagerySources.set(layer,detail);
+      layer.on("tileerror",()=>{if(map.hasLayer(layer))setBasemapStatus(detail+" Tiles unavailable. Try NASA "+backup+" or streets.");});
+      return layer;
+    }
+    const imagery21=satelliteLayer("NOAA-21","NOAA-20"),imagery20=satelliteLayer("NOAA-20","NOAA-21");
     const washes=L.layerGroup().addTo(map),pins=L.layerGroup().addTo(map);
-    L.control.layers({"CARTO streets":streets,"OpenStreetMap backup":osm,"NASA satellite":imagery},{"Foliage color wash":washes,"Region markers":pins},{collapsed:true}).addTo(map);
+    L.control.layers({"CARTO streets":streets,"OpenStreetMap backup":osm,"NASA NOAA-21":imagery21,"NASA NOAA-20":imagery20},{"Foliage color wash":washes,"Region markers":pins},{collapsed:true}).addTo(map);
     regions.forEach(region=>{
       const state=regionStage(region);
       const ringRadii=[112000,67000,32000];
@@ -180,10 +188,10 @@
     map.on("baselayerchange",event=>{
       activeBase=event.layer;
       if(switchButton){
-        switchButton.disabled=activeBase===imagery;
+        switchButton.disabled=imagerySources.has(activeBase);
         switchButton.textContent=activeBase===osm?"Use CARTO streets instead":"Use OpenStreetMap instead";
       }
-      setBasemapStatus(activeBase===imagery?"NASA satellite imagery":activeBase===osm?"OpenStreetMap street map":"CARTO Voyager street map");
+      setBasemapStatus(imagerySources.get(activeBase)|| (activeBase===osm?"OpenStreetMap street map":"CARTO Voyager street map"));
     });
     if(fallback)fallback.textContent="Zoom in on the Northeast to select neighboring regions individually, or use the linked directory below.";
     renderDate();
