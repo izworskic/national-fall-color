@@ -129,3 +129,8 @@ test("a blocked Leaflet script leaves a usable page instead of crashing",()=>{
   assert.match(elements["national-map-fallback"].textContent,/region directory/i);
   assert.deepEqual(state.listeners,["input"]);
 });
+
+test("the national hub names its maker at the end of the page title",()=>{
+  const title=getHub().match(/<title>([^<]*)<\/title>/)[1];
+  assert.match(title,/^2027 U\.S\. Fall Color: .+ \| Chris Izworski$/);
+});
